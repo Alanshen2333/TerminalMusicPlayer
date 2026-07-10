@@ -1,0 +1,114 @@
+use crate::state::{AppState, Focus, PlaybackState};
+use crate::ui::theme::Theme;
+use ratatui::{
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Gauge, Paragraph, Wrap},
+    Frame,
+};
+
+pub struct NowPlaying;
+
+impl NowPlaying {
+    pub fn render(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        state: &AppState,
+    ) {
+        let focused = state.focus == Focus::NowPlaying;
+        let block = Block::default()
+            .title("Now Playing")
+            .borders(Borders::ALL)
+            .border_style(Theme::default().border_style(focused));
+
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        let track = state.current_track();
+
+        let text = match track {
+            Some(t) => {
+                let mut lines = vec![
+                    Line::from(Span::styled(
+                        t.title.clone().unwrap_or_else(|| "Unknown Title".to_string()),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(t.artist.clone().unwrap_or_default()),
+                    Line::from(t.album.clone().unwrap_or_default()),
+                    Line::from(""),
+                ];
+                if let Some(path) = t.file_path() {
+                    lines.push(Line::from(Span::styled(
+                        format!("{}", path.display()),
+                        Style::default().fg(Theme::default().border),
+                    )));
+                }
+                lines
+            }
+            None => {
+                vec![Line::from(Span::styled(
+                    "No track playing",
+                    Style::default().fg(Theme::default().border),
+                ))]
+            }
+        };
+
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(6), Constraint::Length(3), Constraint::Length(1)])
+            .split(inner);
+
+        let info = Paragraph::new(text).wrap(Wrap { trim: true });
+        frame.render_widget(info, chunks[0]);
+
+        let (ratio, label) = if let Some(track) = track {
+            let total = track.duration.unwrap_or_default();
+            let ratio = if total.as_secs() > 0 {
+                state.position.as_secs_f64() / total.as_secs_f64()
+            } else {
+                0.0
+            };
+            let label = format!(
+                "{:02}:{:02} / {:02}:{:02}",
+                state.position.as_secs() / 60,
+                state.position.as_secs() % 60,
+                total.as_secs() / 60,
+                total.as_secs() % 60
+            );
+            (ratio, label)
+        } else {
+            (0.0, "--:-- / --:--".to_string())
+        };
+
+        let gauge = Gauge::default()
+            .gauge_style(Theme::default().accent_style())
+            .ratio(ratio.clamp(0.0, 1.0))
+            .label(label)
+            .block(Block::default().borders(Borders::NONE));
+        frame.render_widget(gauge, chunks[1]);
+
+        let status_text = format!(
+            "{} | Volume: {:.0}% | Repeat: {:?} | Shuffle: {}",
+            playback_icon(state.playback),
+            state.volume * 100.0,
+            state.queue.repeat,
+            if state.queue.shuffle { "on" } else { "off" }
+        );
+        let status = Paragraph::new(Line::from(Span::styled(
+            status_text,
+            Theme::default().accent_style(),
+        )))
+        .alignment(Alignment::Center);
+        frame.render_widget(status, chunks[2]);
+    }
+}
+
+fn playback_icon(state: PlaybackState) -> &'static str {
+    match state {
+        PlaybackState::Playing => "Playing",
+        PlaybackState::Paused => "Paused",
+        PlaybackState::Stopped => "Stopped",
+    }
+}
