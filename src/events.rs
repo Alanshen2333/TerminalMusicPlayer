@@ -37,10 +37,22 @@ impl EventReader {
         }
     }
 
+    #[allow(dead_code)]
     pub fn next(&self) -> std::io::Result<AppEvent> {
         if let Ok(tick) = self.tick_rx.try_recv() {
             return Ok(tick);
         }
         Ok(AppEvent::Input(crossterm::event::read()?))
+    }
+
+    pub fn next_with_timeout(&self, timeout: Duration) -> std::io::Result<Option<AppEvent>> {
+        if let Ok(tick) = self.tick_rx.try_recv() {
+            return Ok(Some(tick));
+        }
+        if crossterm::event::poll(timeout)? {
+            Ok(Some(AppEvent::Input(crossterm::event::read()?)))
+        } else {
+            Ok(None)
+        }
     }
 }

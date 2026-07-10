@@ -26,7 +26,7 @@ pub fn render(frame: &mut Frame, state: &AppState) {
     let now_playing = NowPlaying;
     now_playing.render(frame, layout.right, state);
 
-    if state.mode == Mode::Command {
+    if state.mode == Mode::Command || state.mode == Mode::Search {
         let command_bar = CommandBar;
         command_bar.render(frame, layout.command, state);
     } else {

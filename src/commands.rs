@@ -182,8 +182,11 @@ pub fn execute(
         }
         Command::Add { path } => handle_add(&path, state),
         Command::Search { query } => {
-            state.set_message(format!("Search: {}", query));
-            Ok(format!("Search results for: {}", query))
+            state.mode = crate::state::Mode::Search;
+            state.search_buffer = query;
+            state.search_cursor = state.search_buffer.len();
+            state.refilter();
+            Ok(format!("Search: {}", state.search_buffer))
         }
         Command::Volume(change) => {
             let new = match change {
@@ -209,6 +212,8 @@ pub fn execute(
         }
         Command::ClearQueue => {
             state.queue.clear();
+            state.rebuild_queue_index();
+            state.refilter();
             backend.send(PlayerCommand::Stop);
             state.playback = crate::state::PlaybackState::Stopped;
             Ok("Queue cleared".to_string())
@@ -249,6 +254,8 @@ pub fn execute(
             let playlist =
                 crate::library::load_playlist(PathBuf::from(&path)).map_err(|e| e.to_string())?;
             state.queue.add_tracks(playlist.tracks);
+            state.rebuild_queue_index();
+            state.refilter();
             Ok(format!("Loaded playlist: {}", playlist.name))
         }
         Command::Help => Ok(help_text()),
@@ -316,15 +323,21 @@ fn handle_add(path: &str, state: &mut AppState) -> Result<String, String> {
         let tracks = crate::library::scan_directories(std::slice::from_ref(&path));
         let count = tracks.len();
         state.queue.add_tracks(tracks);
+        state.rebuild_queue_index();
+        state.refilter();
         Ok(format!("Added {} tracks from {}", count, path.display()))
     } else if path.extension().and_then(|e| e.to_str()) == Some("m3u") {
         let playlist = crate::library::load_playlist(path.clone()).map_err(|e| e.to_string())?;
         let count = playlist.tracks.len();
         state.queue.add_tracks(playlist.tracks);
+        state.rebuild_queue_index();
+        state.refilter();
         Ok(format!("Added {} tracks from {}", count, path.display()))
     } else {
         let track = read_metadata(&path).map_err(|e| format!("failed to read metadata: {e}"))?;
         state.queue.add(track.clone());
+        state.rebuild_queue_index();
+        state.refilter();
         Ok(format!("Added: {}", track.display_title()))
     }
 }

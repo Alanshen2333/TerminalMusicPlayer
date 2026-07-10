@@ -16,6 +16,7 @@ mod events;
 mod library;
 mod player;
 mod queue;
+mod search;
 mod state;
 mod ui;
 

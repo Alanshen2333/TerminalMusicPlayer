@@ -12,10 +12,14 @@ pub struct CommandBar;
 
 impl CommandBar {
     pub fn render(&self, frame: &mut Frame, area: Rect, state: &AppState) {
-        let content = format!(":{}", state.command_buffer);
+        let (prefix, buffer, cursor) = match state.mode {
+            Mode::Search => ('/', &state.search_buffer, state.search_cursor),
+            _ => (':', &state.command_buffer, state.command_cursor),
+        };
+
         let paragraph = Paragraph::new(Line::from(vec![
-            Span::raw(":"),
-            Span::styled(&state.command_buffer, Theme::default().accent_style()),
+            Span::raw(prefix.to_string()),
+            Span::styled(buffer.clone(), Theme::default().accent_style()),
         ]))
         .block(
             Block::default()
@@ -25,12 +29,10 @@ impl CommandBar {
 
         frame.render_widget(paragraph, area);
 
-        if state.mode == Mode::Command {
-            let x = area.x + 1 + state.command_buffer.len() as u16;
+        if state.mode == Mode::Command || state.mode == Mode::Search {
+            let x = area.x + 1 + cursor as u16;
             let y = area.y;
             frame.set_cursor_position((x, y));
         }
-
-        let _ = content;
     }
 }

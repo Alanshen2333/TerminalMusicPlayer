@@ -13,7 +13,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use std::io;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TICK_RATE: Duration = Duration::from_millis(250);
 
@@ -59,6 +59,8 @@ impl App {
             }
         }
 
+        state.rebuild_indices();
+
         backend.set_volume(state.volume);
 
         let event_reader = EventReader::new(TICK_RATE);
@@ -80,8 +82,16 @@ impl App {
                 self.layout = Some(ScreenLayout::from_frame(frame));
             })?;
 
-            let event = self.event_reader.next()?;
-            self.update(event);
+            let timeout = self.search_timeout().unwrap_or(TICK_RATE);
+            match self.event_reader.next_with_timeout(timeout)? {
+                Some(event) => {
+                    self.update(event);
+                    self.apply_pending_search();
+                }
+                None => {
+                    self.apply_pending_search();
+                }
+            }
         }
 
         self.backend.send(PlayerCommand::Shutdown);
@@ -156,12 +166,20 @@ impl App {
             return;
         }
 
+        if self.state.mode == Mode::Search {
+            self.handle_search_key(code, modifiers);
+            return;
+        }
+
         match code {
             KeyCode::Char('q') => self.state.quit = true,
             KeyCode::Char(':') => {
                 self.state.mode = Mode::Command;
                 self.state.command_buffer.clear();
                 self.state.command_cursor = 0;
+            }
+            KeyCode::Char('/') => {
+                self.state.enter_search();
             }
             KeyCode::Char(' ') => self.toggle_playback(),
             KeyCode::Enter => self.play_selected(),
@@ -217,6 +235,44 @@ impl App {
         }
     }
 
+    fn handle_search_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        match code {
+            KeyCode::Enter => {
+                self.play_selected();
+                self.state.exit_search();
+            }
+            KeyCode::Esc => {
+                self.state.exit_search();
+            }
+            KeyCode::Char('j') | KeyCode::Down => self.move_search_selection(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_search_selection(-1),
+            KeyCode::Char('h') | KeyCode::Left => {
+                self.focus_prev();
+                self.state.refilter();
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                self.focus_next();
+                self.state.refilter();
+            }
+            KeyCode::Char('u') if modifiers == KeyModifiers::CONTROL => {
+                self.state.search_buffer.clear();
+                self.state.search_cursor = 0;
+                self.mark_search_pending();
+            }
+            KeyCode::Char(c) => {
+                self.state.search_buffer.push(c);
+                self.state.search_cursor = self.state.search_buffer.len();
+                self.mark_search_pending();
+            }
+            KeyCode::Backspace => {
+                self.state.search_buffer.pop();
+                self.state.search_cursor = self.state.search_buffer.len();
+                self.mark_search_pending();
+            }
+            _ => {}
+        }
+    }
+
     fn execute_command(&mut self, input: &str) {
         match commands::parse(input) {
             Ok(cmd) => match commands::execute(cmd, &mut self.state, self.backend.as_ref()) {
@@ -239,10 +295,20 @@ impl App {
                     self.dragging_progress = true;
                     self.seek_to_click(col, layout.progress);
                 } else if contains(layout.left, col, row) {
-                    self.state.focus = Focus::Library;
                     let index = (row.saturating_sub(layout.left.y + 1)) as usize;
-                    if index < self.state.library.len() {
-                        self.state.library_selected = index;
+                    if self.state.mode == Mode::Search {
+                        if index < self.state.search_results.len() {
+                            self.state.search_selected = index;
+                        }
+                    } else if self.state.focus == Focus::Queue {
+                        if index < self.state.queue.tracks.len() {
+                            self.state.queue_selected = index;
+                        }
+                    } else {
+                        self.state.focus = Focus::Library;
+                        if index < self.state.library.len() {
+                            self.state.library_selected = index;
+                        }
                     }
                 } else if contains(layout.right, col, row) {
                     self.state.focus = Focus::NowPlaying;
@@ -263,6 +329,11 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: i32) {
+        if self.state.mode == Mode::Search {
+            self.move_search_selection(delta);
+            return;
+        }
+
         match self.state.focus {
             Focus::Library => {
                 let len = self.state.library.len();
@@ -302,25 +373,42 @@ impl App {
 
     fn play_selected(&mut self) {
         let track = match self.state.focus {
-            Focus::Library => self.state.library.get(self.state.library_selected).cloned(),
-            Focus::Queue => self
-                .state
-                .queue
-                .play_index(self.state.queue_selected)
-                .cloned(),
+            Focus::Library => {
+                let index = if self.state.mode == Mode::Search {
+                    self.state
+                        .search_results
+                        .get(self.state.search_selected)
+                        .copied()
+                } else {
+                    Some(self.state.library_selected)
+                };
+                index.and_then(|i| self.state.library.get(i)).cloned()
+            }
+            Focus::Queue => {
+                let index = if self.state.mode == Mode::Search {
+                    self.state
+                        .search_results
+                        .get(self.state.search_selected)
+                        .copied()
+                } else {
+                    Some(self.state.queue_selected)
+                };
+                index.and_then(|i| self.state.queue.play_index(i)).cloned()
+            }
             Focus::NowPlaying => self.state.queue.current_track().cloned(),
         };
 
         if let Some(track) = track {
             if self.state.focus == Focus::Library {
-                if !self
+                let added = !self
                     .state
                     .queue
                     .tracks
                     .iter()
-                    .any(|t| same_track(t, &track))
-                {
+                    .any(|t| same_track(t, &track));
+                if added {
                     self.state.queue.add(track.clone());
+                    self.state.rebuild_queue_index();
                 }
                 if let Some(idx) = self
                     .state
@@ -341,7 +429,15 @@ impl App {
     }
 
     fn add_selected_to_queue(&mut self) {
-        if let Some(track) = self.state.library.get(self.state.library_selected).cloned()
+        let index = if self.state.mode == Mode::Search {
+            self.state
+                .search_results
+                .get(self.state.search_selected)
+                .copied()
+        } else {
+            Some(self.state.library_selected)
+        };
+        if let Some(track) = index.and_then(|i| self.state.library.get(i)).cloned()
             && !self
                 .state
                 .queue
@@ -350,6 +446,7 @@ impl App {
                 .any(|t| same_track(t, &track))
         {
             self.state.queue.add(track.clone());
+            self.state.rebuild_queue_index();
             self.state
                 .set_message(format!("Added: {}", track.display_title()));
         }
@@ -399,6 +496,48 @@ impl App {
         self.state.volume = new;
         self.backend.set_volume(new);
         self.state.config.volume = new;
+    }
+
+    fn move_search_selection(&mut self, delta: i32) {
+        let len = self.state.search_results.len();
+        if len == 0 {
+            return;
+        }
+        let new = self.state.search_selected as i32 + delta;
+        self.state.search_selected = new.clamp(0, len as i32 - 1) as usize;
+    }
+
+    fn search_timeout(&self) -> Option<Duration> {
+        self.state.search_pending.map(|pending| {
+            let now = Instant::now();
+            if pending <= now {
+                Duration::ZERO
+            } else {
+                pending - now
+            }
+        })
+    }
+
+    fn mark_search_pending(&mut self) {
+        const DEBOUNCE: Duration = Duration::from_millis(75);
+        let threshold = 5_000;
+        let needs_debounce =
+            self.state.library.len() > threshold || self.state.queue.tracks.len() > threshold;
+        let delay = if needs_debounce {
+            DEBOUNCE
+        } else {
+            Duration::ZERO
+        };
+        self.state.search_pending = Some(Instant::now() + delay);
+    }
+
+    fn apply_pending_search(&mut self) {
+        if let Some(pending) = self.state.search_pending
+            && pending <= Instant::now()
+        {
+            self.state.refilter();
+            self.state.search_pending = None;
+        }
     }
 
     fn seek_to_click(&mut self, col: u16, rect: Rect) {
