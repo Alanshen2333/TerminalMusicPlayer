@@ -10,7 +10,24 @@ use ratatui::{
 
 pub struct NowPlaying;
 
+fn layout_inner(area: Rect) -> std::rc::Rc<[Rect]> {
+    let block = Block::default().borders(Borders::ALL);
+    let inner = block.inner(area);
+    Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(6),
+            Constraint::Length(3),
+            Constraint::Length(1),
+        ])
+        .split(inner)
+}
+
 impl NowPlaying {
+    pub fn progress_rect(area: Rect) -> Rect {
+        layout_inner(area)[1]
+    }
+
     pub fn render(&self, frame: &mut Frame, area: Rect, state: &AppState) {
         let focused = state.focus == Focus::NowPlaying;
         let block = Block::default()
@@ -18,7 +35,6 @@ impl NowPlaying {
             .borders(Borders::ALL)
             .border_style(Theme::default().border_style(focused));
 
-        let inner = block.inner(area);
         frame.render_widget(block, area);
 
         let track = state.current_track();
@@ -52,14 +68,7 @@ impl NowPlaying {
             }
         };
 
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Min(6),
-                Constraint::Length(3),
-                Constraint::Length(1),
-            ])
-            .split(inner);
+        let chunks = layout_inner(area);
 
         let info = Paragraph::new(text).wrap(Wrap { trim: true });
         frame.render_widget(info, chunks[0]);

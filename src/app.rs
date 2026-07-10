@@ -10,6 +10,7 @@ use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Rect;
 use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,6 +23,7 @@ pub struct App {
     event_reader: EventReader,
     layout: Option<ScreenLayout>,
     config_path: Option<PathBuf>,
+    dragging_progress: bool,
 }
 
 impl App {
@@ -67,6 +69,7 @@ impl App {
             event_reader,
             layout: None,
             config_path,
+            dragging_progress: false,
         })
     }
 
@@ -232,7 +235,10 @@ impl App {
 
         match kind {
             MouseEventKind::Down(_) => {
-                if contains(layout.left, col, row) {
+                if contains(layout.progress, col, row) {
+                    self.dragging_progress = true;
+                    self.seek_to_click(col, layout.progress);
+                } else if contains(layout.left, col, row) {
                     self.state.focus = Focus::Library;
                     let index = (row.saturating_sub(layout.left.y + 1)) as usize;
                     if index < self.state.library.len() {
@@ -241,6 +247,14 @@ impl App {
                 } else if contains(layout.right, col, row) {
                     self.state.focus = Focus::NowPlaying;
                 }
+            }
+            MouseEventKind::Drag(_) => {
+                if self.dragging_progress {
+                    self.seek_to_click(col, layout.progress);
+                }
+            }
+            MouseEventKind::Up(_) => {
+                self.dragging_progress = false;
             }
             MouseEventKind::ScrollUp => self.move_selection(-3),
             MouseEventKind::ScrollDown => self.move_selection(3),
@@ -387,6 +401,22 @@ impl App {
         self.state.config.volume = new;
     }
 
+    fn seek_to_click(&mut self, col: u16, rect: Rect) {
+        // The rightmost visible column maps to 100%, so divide by width - 1.
+        let denom = rect.width.saturating_sub(1).max(1) as f32;
+        let ratio = (col.saturating_sub(rect.x) as f32 / denom).clamp(0.0, 1.0);
+        if let Some(track) = self.state.current_track() {
+            if let Some(duration) = track.duration {
+                let target = Duration::from_secs_f64(duration.as_secs_f64() * f64::from(ratio));
+                self.state.position = target;
+                self.backend.send(PlayerCommand::Seek(target));
+            } else {
+                self.state
+                    .set_message("Cannot seek: unknown duration".to_string());
+            }
+        }
+    }
+
     fn save_session(&self) -> Result<()> {
         if !self.state.config.restore_session {
             return Ok(());
@@ -412,5 +442,77 @@ fn same_track(a: &Track, b: &Track) -> bool {
     match (&a.source, &b.source) {
         (crate::library::Source::LocalFile(p1), crate::library::Source::LocalFile(p2)) => p1 == p2,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::{Source, Track};
+    use std::path::PathBuf;
+
+    fn app_with_track(duration: Option<Duration>) -> App {
+        let config = Config::default();
+        let mut state = AppState::new(config);
+        state.queue.add(Track {
+            source: Source::LocalFile(PathBuf::from("/tmp/song.flac")),
+            title: Some("Song".to_string()),
+            artist: None,
+            album: None,
+            duration,
+        });
+        state.queue.play_index(0);
+        App {
+            state,
+            backend: Box::new(crate::player::null::NullBackend::new()),
+            event_reader: EventReader::new(Duration::from_millis(250)),
+            layout: None,
+            config_path: None,
+            dragging_progress: false,
+        }
+    }
+
+    #[test]
+    fn seek_to_click_left_edge() {
+        let mut app = app_with_track(Some(Duration::from_secs(100)));
+        app.seek_to_click(0, Rect::new(0, 0, 100, 1));
+        assert_eq!(app.state.position, Duration::ZERO);
+    }
+
+    #[test]
+    fn seek_to_click_right_edge() {
+        let mut app = app_with_track(Some(Duration::from_secs(100)));
+        app.seek_to_click(99, Rect::new(0, 0, 100, 1));
+        assert_eq!(app.state.position, Duration::from_secs(100));
+    }
+
+    #[test]
+    fn seek_to_click_middle() {
+        let mut app = app_with_track(Some(Duration::from_secs(100)));
+        app.seek_to_click(50, Rect::new(0, 0, 101, 1));
+        assert_eq!(app.state.position, Duration::from_secs(50));
+    }
+
+    #[test]
+    fn seek_to_click_out_of_bounds_clamps() {
+        let mut app = app_with_track(Some(Duration::from_secs(100)));
+        app.state.position = Duration::from_secs(10);
+        app.seek_to_click(200, Rect::new(0, 0, 100, 1));
+        assert_eq!(app.state.position, Duration::from_secs(100));
+
+        app.seek_to_click(0, Rect::new(10, 0, 100, 1));
+        assert_eq!(app.state.position, Duration::ZERO);
+    }
+
+    #[test]
+    fn seek_to_click_unknown_duration_does_nothing() {
+        let mut app = app_with_track(None);
+        app.state.position = Duration::from_secs(10);
+        app.seek_to_click(50, Rect::new(0, 0, 100, 1));
+        assert_eq!(app.state.position, Duration::from_secs(10));
+        assert_eq!(
+            app.state.message,
+            Some("Cannot seek: unknown duration".to_string())
+        );
     }
 }

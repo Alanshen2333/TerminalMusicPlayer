@@ -1,3 +1,4 @@
+use crate::ui::components::now_playing::NowPlaying;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 
 #[allow(dead_code)]
@@ -30,19 +31,8 @@ impl ScreenLayout {
             right: horizontal[1],
             status: bottom,
             command: bottom,
-            progress: right_inner(horizontal[1]),
+            progress: NowPlaying::progress_rect(horizontal[1]),
         }
-    }
-}
-
-fn right_inner(area: Rect) -> Rect {
-    let height = area.height;
-    let y = area.y + height.saturating_sub(4);
-    Rect {
-        x: area.x + 2,
-        y,
-        width: area.width.saturating_sub(4),
-        height: 1,
     }
 }
 
