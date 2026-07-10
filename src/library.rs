@@ -8,9 +8,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma",
-];
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Track {
@@ -33,7 +31,8 @@ impl Track {
 
     pub fn path_string(&self) -> String {
         match &self.source {
-            Source::LocalFile(p) => p.file_stem()
+            Source::LocalFile(p) => p
+                .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("unknown")
                 .to_string(),
@@ -68,7 +67,6 @@ pub fn scan_directories(dirs: &[PathBuf]) -> Vec<Track> {
     for dir in dirs {
         let _ = scan_directory(dir, &mut tracks);
     }
-    tracks.sort_by(|a, b| a.display_title().to_lowercase().cmp(&b.display_title().to_lowercase()));
     tracks
 }
 
@@ -82,14 +80,14 @@ fn scan_directory(dir: &Path, out: &mut Vec<Track>) -> Result<()> {
         let path = entry.path();
         if path.is_dir() {
             scan_directory(&path, out)?;
-        } else if is_audio_file(&path) {
-            if let Ok(track) = read_metadata(&path) {
-                out.push(track);
-            }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("m3u") {
-            if let Ok(playlist) = parse_m3u(&path) {
-                out.extend(playlist.tracks);
-            }
+        } else if is_audio_file(&path)
+            && let Ok(track) = read_metadata(&path)
+        {
+            out.push(track);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("m3u")
+            && let Ok(playlist) = parse_m3u(&path)
+        {
+            out.extend(playlist.tracks);
         }
     }
     Ok(())
@@ -143,7 +141,10 @@ pub fn parse_m3u(path: &Path) -> Result<Playlist> {
             let parts: Vec<&str> = extinf.splitn(2, ',').collect();
             if let Some(first) = parts.first() {
                 let secs: Result<f64, _> = first.parse();
-                if let Ok(s) = secs {
+                if let Ok(s) = secs
+                    && s.is_finite()
+                    && s >= 0.0
+                {
                     pending_duration = Some(Duration::from_secs_f64(s));
                 }
             }
@@ -229,7 +230,13 @@ pub fn load_playlist(path: PathBuf) -> Result<Playlist> {
 
 fn sanitize_filename(name: &str) -> String {
     name.chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -258,6 +265,44 @@ mod tests {
         assert_eq!(playlist.tracks[0].title, Some("Artist - Title".to_string()));
         assert_eq!(playlist.tracks[0].duration, Some(Duration::from_secs(123)));
         assert_eq!(playlist.tracks[1].title, Some("relative".to_string()));
+    }
+
+    #[test]
+    fn parse_m3u_negative_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let playlist_path = dir.path().join("negative.m3u");
+        let audio_path = dir.path().join("song.flac");
+        std::fs::File::create(&audio_path).unwrap();
+
+        let mut file = std::fs::File::create(&playlist_path).unwrap();
+        writeln!(file, "#EXTM3U").unwrap();
+        writeln!(file, "#EXTINF:-1,Artist - Title").unwrap();
+        writeln!(file, "{}", audio_path.display()).unwrap();
+
+        let playlist = parse_m3u(&playlist_path).unwrap();
+        assert_eq!(playlist.tracks[0].duration, None);
+    }
+
+    #[test]
+    fn parse_m3u_non_finite_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let playlist_path = dir.path().join("nonfinite.m3u");
+        let audio_path = dir.path().join("song.flac");
+        std::fs::File::create(&audio_path).unwrap();
+
+        for value in ["NaN", "inf", "-inf"] {
+            let mut file = std::fs::File::create(&playlist_path).unwrap();
+            writeln!(file, "#EXTM3U").unwrap();
+            writeln!(file, "#EXTINF:{},Artist - Title", value).unwrap();
+            writeln!(file, "{}", audio_path.display()).unwrap();
+
+            let playlist = parse_m3u(&playlist_path).unwrap();
+            assert_eq!(
+                playlist.tracks[0].duration, None,
+                "duration for {} should be None",
+                value
+            );
+        }
     }
 
     #[test]

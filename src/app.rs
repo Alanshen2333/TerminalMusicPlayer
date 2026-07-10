@@ -1,15 +1,15 @@
 use crate::commands;
 use crate::config::Config;
 use crate::events::{AppEvent, EventReader};
-use crate::library::{scan_directories, Track};
+use crate::library::{Track, scan_directories};
 use crate::player::{AudioBackend, PlayerCommand, PlayerEvent};
 use crate::state::{AppState, Focus, Mode, PlaybackState};
-use crate::ui::layout::{contains, ScreenLayout};
 use crate::ui;
+use crate::ui::layout::{ScreenLayout, contains};
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -21,17 +21,23 @@ pub struct App {
     backend: Box<dyn AudioBackend>,
     event_reader: EventReader,
     layout: Option<ScreenLayout>,
+    config_path: Option<PathBuf>,
 }
 
 impl App {
-    pub fn new(config: Config, paths: Vec<PathBuf>, backend: Box<dyn AudioBackend>) -> Result<Self> {
+    pub fn new(
+        config: Config,
+        config_path: Option<PathBuf>,
+        paths: Vec<PathBuf>,
+        backend: Box<dyn AudioBackend>,
+    ) -> Result<Self> {
         let mut state = AppState::new(config.clone());
 
         let mut library = scan_directories(&config.music_dirs);
 
         for path in &paths {
             if path.is_dir() {
-                library.extend(scan_directories(&[path.clone()]));
+                library.extend(scan_directories(std::slice::from_ref(path)));
             } else if let Ok(playlist) = crate::library::load_playlist(path.clone()) {
                 state.queue.add_tracks(playlist.tracks);
             } else if let Ok(track) = crate::library::read_metadata(path) {
@@ -39,15 +45,15 @@ impl App {
             }
         }
 
-        library.sort_by(|a, b| a.display_title().to_lowercase().cmp(&b.display_title().to_lowercase()));
+        library.sort_by_key(|a| a.display_title().to_lowercase());
         state.library = library;
 
-        if config.restore_session {
-            if let Some(data_dir) = dirs::data_dir() {
-                let session_path = data_dir.join("terminal-music-player").join("session.toml");
-                if let Ok(playlist) = crate::library::load_playlist(session_path) {
-                    state.queue.add_tracks(playlist.tracks);
-                }
+        if config.restore_session
+            && let Some(data_dir) = dirs::data_dir()
+        {
+            let session_path = data_dir.join("terminal-music-player").join("session.toml");
+            if let Ok(playlist) = crate::library::load_playlist(session_path) {
+                state.queue.add_tracks(playlist.tracks);
             }
         }
 
@@ -60,6 +66,7 @@ impl App {
             backend,
             event_reader,
             layout: None,
+            config_path,
         })
     }
 
@@ -98,7 +105,8 @@ impl App {
             PlayerEvent::Started(track) => {
                 self.state.playback = PlaybackState::Playing;
                 self.state.position = Duration::ZERO;
-                self.state.set_message(format!("Playing: {}", track.display_title()));
+                self.state
+                    .set_message(format!("Playing: {}", track.display_title()));
             }
             PlayerEvent::Paused => {
                 self.state.playback = PlaybackState::Paused;
@@ -182,11 +190,7 @@ impl App {
         let _ = modifiers;
     }
 
-    fn handle_command_key(
-        &mut self,
-        code: KeyCode,
-        _modifiers: KeyModifiers,
-    ) {
+    fn handle_command_key(&mut self, code: KeyCode, _modifiers: KeyModifiers) {
         match code {
             KeyCode::Enter => {
                 let input = self.state.command_buffer.clone();
@@ -212,22 +216,15 @@ impl App {
 
     fn execute_command(&mut self, input: &str) {
         match commands::parse(input) {
-            Ok(cmd) => {
-                match commands::execute(cmd, &mut self.state, self.backend.as_ref()) {
-                    Ok(msg) => self.state.set_message(msg),
-                    Err(err) => self.state.set_message(format!("Error: {}", err)),
-                }
-            }
+            Ok(cmd) => match commands::execute(cmd, &mut self.state, self.backend.as_ref()) {
+                Ok(msg) => self.state.set_message(msg),
+                Err(err) => self.state.set_message(format!("Error: {}", err)),
+            },
             Err(e) => self.state.set_message(format!("Parse error: {}", e)),
         }
     }
 
-    fn handle_mouse(
-        &mut self,
-        kind: MouseEventKind,
-        col: u16,
-        row: u16,
-    ) {
+    fn handle_mouse(&mut self, kind: MouseEventKind, col: u16, row: u16) {
         let layout = match &self.layout {
             Some(l) => l,
             None => return,
@@ -292,33 +289,55 @@ impl App {
     fn play_selected(&mut self) {
         let track = match self.state.focus {
             Focus::Library => self.state.library.get(self.state.library_selected).cloned(),
-            Focus::Queue => self.state.queue.play_index(self.state.queue_selected).cloned(),
+            Focus::Queue => self
+                .state
+                .queue
+                .play_index(self.state.queue_selected)
+                .cloned(),
             Focus::NowPlaying => self.state.queue.current_track().cloned(),
         };
 
         if let Some(track) = track {
             if self.state.focus == Focus::Library {
-                if !self.state.queue.tracks.iter().any(|t| same_track(t, &track)) {
+                if !self
+                    .state
+                    .queue
+                    .tracks
+                    .iter()
+                    .any(|t| same_track(t, &track))
+                {
                     self.state.queue.add(track.clone());
                 }
-                if let Some(idx) = self.state.queue.tracks.iter().position(|t| same_track(t, &track)) {
+                if let Some(idx) = self
+                    .state
+                    .queue
+                    .tracks
+                    .iter()
+                    .position(|t| same_track(t, &track))
+                {
                     self.state.queue.current_index = Some(idx);
                 }
             }
             self.backend.send(PlayerCommand::Load(track.clone()));
             self.backend.send(PlayerCommand::Play);
-            self.state.playback = PlaybackState::Playing;
             self.state.position = Duration::ZERO;
-            self.state.set_message(format!("Playing: {}", track.display_title()));
+            self.state
+                .set_message(format!("Loading: {}", track.display_title()));
         }
     }
 
     fn add_selected_to_queue(&mut self) {
-        if let Some(track) = self.state.library.get(self.state.library_selected).cloned() {
-            if !self.state.queue.tracks.iter().any(|t| same_track(t, &track)) {
-                self.state.queue.add(track.clone());
-                self.state.set_message(format!("Added: {}", track.display_title()));
-            }
+        if let Some(track) = self.state.library.get(self.state.library_selected).cloned()
+            && !self
+                .state
+                .queue
+                .tracks
+                .iter()
+                .any(|t| same_track(t, &track))
+        {
+            self.state.queue.add(track.clone());
+            self.state
+                .set_message(format!("Added: {}", track.display_title()));
         }
     }
 
@@ -341,9 +360,9 @@ impl App {
             let track = track.clone();
             self.backend.send(PlayerCommand::Load(track.clone()));
             self.backend.send(PlayerCommand::Play);
-            self.state.playback = PlaybackState::Playing;
             self.state.position = Duration::ZERO;
-            self.state.set_message(format!("Playing: {}", track.display_title()));
+            self.state
+                .set_message(format!("Loading: {}", track.display_title()));
         } else {
             self.state.playback = PlaybackState::Stopped;
             self.state.set_message("End of queue".to_string());
@@ -355,9 +374,9 @@ impl App {
             let track = track.clone();
             self.backend.send(PlayerCommand::Load(track.clone()));
             self.backend.send(PlayerCommand::Play);
-            self.state.playback = PlaybackState::Playing;
             self.state.position = Duration::ZERO;
-            self.state.set_message(format!("Playing: {}", track.display_title()));
+            self.state
+                .set_message(format!("Loading: {}", track.display_title()));
         }
     }
 
@@ -384,7 +403,7 @@ impl App {
         let contents = toml::to_string_pretty(&session)?;
         std::fs::write(data_dir.join("session.toml"), contents)?;
 
-        self.state.config.save(None)?;
+        self.state.config.save(self.config_path.as_deref())?;
         Ok(())
     }
 }

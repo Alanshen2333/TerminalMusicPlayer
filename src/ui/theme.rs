@@ -27,8 +27,11 @@ impl Default for Theme {
 
 impl Theme {
     pub fn border_style(&self, focused: bool) -> Style {
-        Style::default()
-            .fg(if focused { self.border_focused } else { self.border })
+        Style::default().fg(if focused {
+            self.border_focused
+        } else {
+            self.border
+        })
     }
 
     pub fn highlight_style(&self) -> Style {

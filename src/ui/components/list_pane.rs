@@ -2,11 +2,11 @@ use crate::library::Track;
 use crate::state::{AppState, Focus};
 use crate::ui::theme::Theme;
 use ratatui::{
+    Frame,
     layout::Rect,
     style::Style,
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState},
-    Frame,
 };
 
 pub struct ListPane {
@@ -15,12 +15,7 @@ pub struct ListPane {
 }
 
 impl ListPane {
-    pub fn render(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        state: &AppState,
-    ) {
+    pub fn render(&self, frame: &mut Frame, area: Rect, state: &AppState) {
         let focused = state.focus == self.focus;
         let block = Block::default()
             .title(self.title.clone())
@@ -43,13 +38,13 @@ impl ListPane {
             .iter()
             .enumerate()
             .map(|(i, track)| {
-                let content = if track.duration.is_some() {
+                let content = if let Some(duration) = track.duration {
                     format!(
                         "{}. {} ({:02}:{:02})",
                         i + 1,
                         track.display_title(),
-                        track.duration.unwrap().as_secs() / 60,
-                        track.duration.unwrap().as_secs() % 60
+                        duration.as_secs() / 60,
+                        duration.as_secs() % 60
                     )
                 } else {
                     format!("{}. {}", i + 1, track.display_title())

@@ -4,8 +4,8 @@ use crossterm::{
     event::{DisableMouseCapture, EnableMouseCapture},
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 use std::io;
 use std::panic;
 
@@ -54,7 +54,7 @@ fn main() -> Result<()> {
     setup_panic_hook();
     let mut terminal = setup_terminal()?;
 
-    let result = App::new(config, cli.paths, backend)?.run(&mut terminal);
+    let result = App::new(config, cli.config, cli.paths, backend)?.run(&mut terminal);
 
     restore_terminal(&mut terminal)?;
 

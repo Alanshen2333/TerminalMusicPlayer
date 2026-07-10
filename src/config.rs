@@ -44,8 +44,9 @@ impl Config {
         if path.exists() {
             let contents = std::fs::read_to_string(&path)
                 .with_context(|| format!("failed to read config from {}", path.display()))?;
-            let config: Config = toml::from_str(&contents)
+            let mut config: Config = toml::from_str(&contents)
                 .with_context(|| format!("failed to parse config from {}", path.display()))?;
+            config.volume = config.volume.clamp(0.0, 1.0);
             Ok(config)
         } else {
             let config = Config::default();
@@ -104,5 +105,27 @@ mod tests {
         assert!(!loaded.restore_session);
         assert_eq!(loaded.theme, "dark");
         assert_eq!(loaded.music_dirs, vec![PathBuf::from("/tmp/Music")]);
+    }
+
+    #[test]
+    fn config_clamps_volume() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let high_path = dir.path().join("high.toml");
+        std::fs::write(&high_path,
+            "music_dirs = []\nvolume = 1.5\nrepeat = \"off\"\nshuffle = false\nrestore_session = false\ntheme = \"default\"\n",
+        )
+        .unwrap();
+        let high = Config::load(Some(&high_path)).unwrap();
+        assert_eq!(high.volume, 1.0);
+
+        let low_path = dir.path().join("low.toml");
+        std::fs::write(
+            &low_path,
+            "music_dirs = []\nvolume = -0.5\nrepeat = \"off\"\nshuffle = false\nrestore_session = false\ntheme = \"default\"\n",
+        )
+        .unwrap();
+        let low = Config::load(Some(&low_path)).unwrap();
+        assert_eq!(low.volume, 0.0);
     }
 }

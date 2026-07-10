@@ -1,10 +1,10 @@
 use crate::state::{AppState, Mode};
 use crate::ui::theme::Theme;
 use ratatui::{
+    Frame,
     layout::Rect,
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
-    Frame,
 };
 
 pub struct StatusBar;

@@ -1,22 +1,17 @@
 use crate::state::{AppState, Focus, PlaybackState};
 use crate::ui::theme::Theme;
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Gauge, Paragraph, Wrap},
-    Frame,
 };
 
 pub struct NowPlaying;
 
 impl NowPlaying {
-    pub fn render(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        state: &AppState,
-    ) {
+    pub fn render(&self, frame: &mut Frame, area: Rect, state: &AppState) {
         let focused = state.focus == Focus::NowPlaying;
         let block = Block::default()
             .title("Now Playing")
@@ -32,7 +27,9 @@ impl NowPlaying {
             Some(t) => {
                 let mut lines = vec![
                     Line::from(Span::styled(
-                        t.title.clone().unwrap_or_else(|| "Unknown Title".to_string()),
+                        t.title
+                            .clone()
+                            .unwrap_or_else(|| "Unknown Title".to_string()),
                         Style::default().add_modifier(Modifier::BOLD),
                     )),
                     Line::from(t.artist.clone().unwrap_or_default()),
@@ -57,7 +54,11 @@ impl NowPlaying {
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(6), Constraint::Length(3), Constraint::Length(1)])
+            .constraints([
+                Constraint::Min(6),
+                Constraint::Length(3),
+                Constraint::Length(1),
+            ])
             .split(inner);
 
         let info = Paragraph::new(text).wrap(Wrap { trim: true });

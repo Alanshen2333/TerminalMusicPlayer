@@ -47,8 +47,5 @@ fn right_inner(area: Rect) -> Rect {
 }
 
 pub fn contains(rect: Rect, col: u16, row: u16) -> bool {
-    rect.x <= col
-        && col < rect.x + rect.width
-        && rect.y <= row
-        && row < rect.y + rect.height
+    rect.x <= col && col < rect.x + rect.width && rect.y <= row && row < rect.y + rect.height
 }

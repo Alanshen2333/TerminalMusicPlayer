@@ -6,6 +6,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum VolumeChange {
+    Absolute(f32),
+    Relative(f32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Play(Option<String>),
     Pause,
@@ -14,7 +20,7 @@ pub enum Command {
     Prev,
     Add { path: String },
     Search { query: String },
-    Volume { level: f32 },
+    Volume(VolumeChange),
     Seek { offset: i64 },
     ClearQueue,
     Shuffle,
@@ -47,7 +53,11 @@ pub fn parse(input: &str) -> Result<Command, ParseError> {
     let args = rest.join(" ");
 
     match cmd.as_str() {
-        "play" | "p" => Ok(Command::Play(if args.is_empty() { None } else { Some(args) })),
+        "play" | "p" => Ok(Command::Play(if args.is_empty() {
+            None
+        } else {
+            Some(args)
+        })),
         "pause" => Ok(Command::Pause),
         "stop" => Ok(Command::Stop),
         "next" | "n" => Ok(Command::Next),
@@ -59,20 +69,22 @@ pub fn parse(input: &str) -> Result<Command, ParseError> {
                 Ok(Command::Add { path: args })
             }
         }
-        "search" | "/" => Ok(Command::Search {
-            query: args,
-        }),
+        "search" | "/" => Ok(Command::Search { query: args }),
         "volume" | "vol" | "v" => {
             let level = if args.is_empty() {
-                return Err(ParseError::InvalidArg("volume requires a level".to_string()));
+                return Err(ParseError::InvalidArg(
+                    "volume requires a level".to_string(),
+                ));
             } else {
                 parse_volume(&args)?
             };
-            Ok(Command::Volume { level })
+            Ok(Command::Volume(level))
         }
         "seek" => {
             if args.is_empty() {
-                Err(ParseError::InvalidArg("seek requires an offset".to_string()))
+                Err(ParseError::InvalidArg(
+                    "seek requires an offset".to_string(),
+                ))
             } else {
                 let offset = parse_seek(&args)?;
                 Ok(Command::Seek { offset })
@@ -84,7 +96,11 @@ pub fn parse(input: &str) -> Result<Command, ParseError> {
             mode: if args.is_empty() { None } else { Some(args) },
         }),
         "save" | "saveplaylist" => Ok(Command::SavePlaylist {
-            name: if args.is_empty() { "playlist".to_string() } else { args },
+            name: if args.is_empty() {
+                "playlist".to_string()
+            } else {
+                args
+            },
         }),
         "load" | "loadplaylist" => {
             if args.is_empty() {
@@ -99,29 +115,29 @@ pub fn parse(input: &str) -> Result<Command, ParseError> {
     }
 }
 
-fn parse_volume(input: &str) -> Result<f32, ParseError> {
+fn parse_volume(input: &str) -> Result<VolumeChange, ParseError> {
     if let Some(stripped) = input.strip_prefix('+') {
-        let delta: f32 = stripped.parse().map_err(|_| {
-            ParseError::InvalidArg(format!("invalid volume delta: {input}"))
-        })?;
-        Ok((1.0 + delta).min(1.0))
+        let delta: f32 = stripped
+            .parse()
+            .map_err(|_| ParseError::InvalidArg(format!("invalid volume delta: {input}")))?;
+        Ok(VolumeChange::Relative(delta))
     } else if let Some(stripped) = input.strip_prefix('-') {
-        let delta: f32 = stripped.parse().map_err(|_| {
-            ParseError::InvalidArg(format!("invalid volume delta: {input}"))
-        })?;
-        Ok((1.0 - delta).max(0.0))
+        let delta: f32 = stripped
+            .parse()
+            .map_err(|_| ParseError::InvalidArg(format!("invalid volume delta: {input}")))?;
+        Ok(VolumeChange::Relative(-delta))
     } else {
-        let level: f32 = input.parse().map_err(|_| {
-            ParseError::InvalidArg(format!("invalid volume level: {input}"))
-        })?;
-        Ok(level.clamp(0.0, 1.0))
+        let level: f32 = input
+            .parse()
+            .map_err(|_| ParseError::InvalidArg(format!("invalid volume level: {input}")))?;
+        Ok(VolumeChange::Absolute(level.clamp(0.0, 1.0)))
     }
 }
 
 fn parse_seek(input: &str) -> Result<i64, ParseError> {
-    input.parse::<i64>().map_err(|_| {
-        ParseError::InvalidArg(format!("invalid seek offset: {input}"))
-    })
+    input
+        .parse::<i64>()
+        .map_err(|_| ParseError::InvalidArg(format!("invalid seek offset: {input}")))
 }
 
 pub fn execute(
@@ -147,9 +163,8 @@ pub fn execute(
                 let track = track.clone();
                 backend.send(PlayerCommand::Load(track.clone()));
                 backend.send(PlayerCommand::Play);
-                state.playback = crate::state::PlaybackState::Playing;
                 state.position = Duration::ZERO;
-                Ok(format!("Playing: {}", track.display_title()))
+                Ok(format!("Loading: {}", track.display_title()))
             } else {
                 Err("Queue is empty".to_string())
             }
@@ -159,9 +174,8 @@ pub fn execute(
                 let track = track.clone();
                 backend.send(PlayerCommand::Load(track.clone()));
                 backend.send(PlayerCommand::Play);
-                state.playback = crate::state::PlaybackState::Playing;
                 state.position = Duration::ZERO;
-                Ok(format!("Playing: {}", track.display_title()))
+                Ok(format!("Loading: {}", track.display_title()))
             } else {
                 Err("Queue is empty".to_string())
             }
@@ -171,17 +185,27 @@ pub fn execute(
             state.set_message(format!("Search: {}", query));
             Ok(format!("Search results for: {}", query))
         }
-        Command::Volume { level } => {
-            state.volume = level;
-            backend.set_volume(level);
-            Ok(format!("Volume: {:.0}%", level * 100.0))
+        Command::Volume(change) => {
+            let new = match change {
+                VolumeChange::Absolute(v) => v.clamp(0.0, 1.0),
+                VolumeChange::Relative(delta) => (state.volume + delta).clamp(0.0, 1.0),
+            };
+            state.volume = new;
+            state.config.volume = new;
+            backend.set_volume(new);
+            Ok(format!("Volume: {:.0}%", new * 100.0))
         }
         Command::Seek { offset } => {
-            let current = state.position.as_secs() as i64 + offset;
-            let current = current.max(0) as u64;
-            state.position = Duration::from_secs(current);
+            let target = state.position.as_secs() as i64 + offset;
+            let max = state
+                .current_track()
+                .and_then(|t| t.duration)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(i64::MAX);
+            let target = target.clamp(0, max) as u64;
+            state.position = Duration::from_secs(target);
             backend.send(PlayerCommand::Seek(state.position));
-            Ok(format!("Seeked to {}s", current))
+            Ok(format!("Seeked to {}s", target))
         }
         Command::ClearQueue => {
             state.queue.clear();
@@ -192,7 +216,10 @@ pub fn execute(
         Command::Shuffle => {
             state.queue.shuffle = !state.queue.shuffle;
             state.config.shuffle = state.queue.shuffle;
-            Ok(format!("Shuffle: {}", if state.queue.shuffle { "on" } else { "off" }))
+            Ok(format!(
+                "Shuffle: {}",
+                if state.queue.shuffle { "on" } else { "off" }
+            ))
         }
         Command::Repeat { mode } => {
             if let Some(m) = mode {
@@ -219,7 +246,8 @@ pub fn execute(
             Ok(format!("Saved playlist: {}", name))
         }
         Command::LoadPlaylist { path } => {
-            let playlist = crate::library::load_playlist(PathBuf::from(&path)).map_err(|e| e.to_string())?;
+            let playlist =
+                crate::library::load_playlist(PathBuf::from(&path)).map_err(|e| e.to_string())?;
             state.queue.add_tracks(playlist.tracks);
             Ok(format!("Loaded playlist: {}", playlist.name))
         }
@@ -242,8 +270,7 @@ fn handle_play(
                 let track = track.clone();
                 backend.send(PlayerCommand::Load(track.clone()));
                 backend.send(PlayerCommand::Play);
-                state.playback = crate::state::PlaybackState::Playing;
-                return Ok(format!("Playing: {}", track.display_title()));
+                return Ok(format!("Loading: {}", track.display_title()));
             }
             return Err("No track selected".to_string());
         }
@@ -275,9 +302,8 @@ fn handle_play(
 
     backend.send(PlayerCommand::Load(track.clone()));
     backend.send(PlayerCommand::Play);
-    state.playback = crate::state::PlaybackState::Playing;
     state.position = Duration::ZERO;
-    Ok(format!("Playing: {}", track.display_title()))
+    Ok(format!("Loading: {}", track.display_title()))
 }
 
 fn handle_add(path: &str, state: &mut AppState) -> Result<String, String> {
@@ -287,7 +313,7 @@ fn handle_add(path: &str, state: &mut AppState) -> Result<String, String> {
     }
 
     if path.is_dir() {
-        let tracks = crate::library::scan_directories(&[path.clone()]);
+        let tracks = crate::library::scan_directories(std::slice::from_ref(&path));
         let count = tracks.len();
         state.queue.add_tracks(tracks);
         Ok(format!("Added {} tracks from {}", count, path.display()))
@@ -339,10 +365,7 @@ mod tests {
     #[test]
     fn parse_play() {
         assert_eq!(parse("play"), Ok(Command::Play(None)));
-        assert_eq!(
-            parse("play 3"),
-            Ok(Command::Play(Some("3".to_string())))
-        );
+        assert_eq!(parse("play 3"), Ok(Command::Play(Some("3".to_string()))));
         assert_eq!(
             parse("play /path/to/song.flac"),
             Ok(Command::Play(Some("/path/to/song.flac".to_string())))
@@ -351,14 +374,146 @@ mod tests {
 
     #[test]
     fn parse_volume() {
-        assert_eq!(parse("vol 0.5"), Ok(Command::Volume { level: 0.5 }));
-        assert_eq!(parse("volume 1"), Ok(Command::Volume { level: 1.0 }));
+        assert_eq!(
+            parse("vol 0.5"),
+            Ok(Command::Volume(VolumeChange::Absolute(0.5)))
+        );
+        assert_eq!(
+            parse("volume 1"),
+            Ok(Command::Volume(VolumeChange::Absolute(1.0)))
+        );
+        assert_eq!(
+            parse("vol +0.1"),
+            Ok(Command::Volume(VolumeChange::Relative(0.1)))
+        );
+        assert_eq!(
+            parse("vol -0.1"),
+            Ok(Command::Volume(VolumeChange::Relative(-0.1)))
+        );
+    }
+
+    #[test]
+    fn execute_volume_relative() {
+        let backend = crate::player::null::NullBackend::new();
+        let config = crate::config::Config::default();
+        let mut state = crate::state::AppState::new(config);
+        state.volume = 0.5;
+
+        let result = execute(
+            Command::Volume(VolumeChange::Relative(0.3)),
+            &mut state,
+            &backend,
+        );
+        assert!(result.is_ok());
+        assert_eq!(state.volume, 0.8);
+        assert_eq!(state.config.volume, 0.8);
+
+        let result = execute(
+            Command::Volume(VolumeChange::Relative(-0.2)),
+            &mut state,
+            &backend,
+        );
+        assert!(result.is_ok());
+        assert_eq!(state.volume, 0.6);
+        assert_eq!(state.config.volume, 0.6);
+    }
+
+    #[test]
+    fn execute_volume_clamps() {
+        let backend = crate::player::null::NullBackend::new();
+        let config = crate::config::Config::default();
+        let mut state = crate::state::AppState::new(config);
+        state.volume = 0.9;
+
+        execute(
+            Command::Volume(VolumeChange::Relative(0.2)),
+            &mut state,
+            &backend,
+        )
+        .unwrap();
+        assert_eq!(state.volume, 1.0);
+
+        state.volume = 0.1;
+        execute(
+            Command::Volume(VolumeChange::Relative(-0.2)),
+            &mut state,
+            &backend,
+        )
+        .unwrap();
+        assert_eq!(state.volume, 0.0);
     }
 
     #[test]
     fn parse_seek() {
         assert_eq!(parse("seek 30"), Ok(Command::Seek { offset: 30 }));
         assert_eq!(parse("seek -10"), Ok(Command::Seek { offset: -10 }));
+    }
+
+    #[test]
+    fn execute_play_does_not_set_playback_state() {
+        let backend = crate::player::null::NullBackend::new();
+        let config = crate::config::Config::default();
+        let mut state = crate::state::AppState::new(config);
+        state.queue.add(crate::library::Track {
+            source: crate::library::Source::LocalFile(std::path::PathBuf::from("/tmp/song.flac")),
+            title: Some("Song".to_string()),
+            artist: None,
+            album: None,
+            duration: None,
+        });
+        state.queue.play_index(0);
+
+        execute(Command::Play(None), &mut state, &backend).unwrap();
+        assert_eq!(state.playback, crate::state::PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn execute_next_prev_do_not_set_playback_state() {
+        let backend = crate::player::null::NullBackend::new();
+        let config = crate::config::Config::default();
+        let mut state = crate::state::AppState::new(config);
+        state.queue.add(crate::library::Track {
+            source: crate::library::Source::LocalFile(std::path::PathBuf::from("/tmp/a.flac")),
+            title: Some("A".to_string()),
+            artist: None,
+            album: None,
+            duration: None,
+        });
+        state.queue.add(crate::library::Track {
+            source: crate::library::Source::LocalFile(std::path::PathBuf::from("/tmp/b.flac")),
+            title: Some("B".to_string()),
+            artist: None,
+            album: None,
+            duration: None,
+        });
+
+        execute(Command::Next, &mut state, &backend).unwrap();
+        assert_eq!(state.playback, crate::state::PlaybackState::Stopped);
+
+        execute(Command::Prev, &mut state, &backend).unwrap();
+        assert_eq!(state.playback, crate::state::PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn execute_seek_clamps_to_duration() {
+        let backend = crate::player::null::NullBackend::new();
+        let config = crate::config::Config::default();
+        let mut state = crate::state::AppState::new(config);
+        state.queue.add(crate::library::Track {
+            source: crate::library::Source::LocalFile(std::path::PathBuf::from("/tmp/song.flac")),
+            title: Some("Song".to_string()),
+            artist: None,
+            album: None,
+            duration: Some(std::time::Duration::from_secs(180)),
+        });
+        state.queue.play_index(0);
+        state.position = std::time::Duration::from_secs(10);
+
+        execute(Command::Seek { offset: 10000 }, &mut state, &backend).unwrap();
+        assert_eq!(state.position.as_secs(), 180);
+
+        execute(Command::Seek { offset: -200 }, &mut state, &backend).unwrap();
+        assert_eq!(state.position.as_secs(), 0);
     }
 
     #[test]

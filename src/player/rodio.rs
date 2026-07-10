@@ -4,7 +4,7 @@ use rodio::{Decoder, OutputStream, Sink};
 use std::fs::File;
 use std::io::BufReader;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -185,9 +185,7 @@ fn load_track(
     guard.sink = match Sink::try_new(stream_handle) {
         Ok(s) => s,
         Err(e) => {
-            let _ = event_tx.send(PlayerEvent::Error(format!(
-                "failed to create sink: {e}"
-            )));
+            let _ = event_tx.send(PlayerEvent::Error(format!("failed to create sink: {e}")));
             return;
         }
     };
@@ -207,7 +205,10 @@ fn spawn_finished_watcher(state: Arc<Mutex<PlayerState>>, event_tx: Sender<Playe
                 Err(_) => return,
             };
 
-            if guard.current.is_some() && guard.sink.empty() && !guard.finished.swap(true, Ordering::Relaxed) {
+            if guard.current.is_some()
+                && guard.sink.empty()
+                && !guard.finished.swap(true, Ordering::Relaxed)
+            {
                 let _ = event_tx.send(PlayerEvent::Finished);
             }
         }

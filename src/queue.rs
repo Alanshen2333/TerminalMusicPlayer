@@ -100,23 +100,14 @@ impl Queue {
     }
 
     fn random_index_excluding(&self, exclude: usize) -> usize {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
-        let mut hasher = DefaultHasher::new();
-        self.tracks.len().hash(&mut hasher);
-        exclude.hash(&mut hasher);
-        let hash = hasher.finish();
+        use rand::Rng;
 
         if self.tracks.len() <= 1 {
             0
         } else {
-            let idx = (hash as usize) % (self.tracks.len() - 1);
-            if idx >= exclude {
-                idx + 1
-            } else {
-                idx
-            }
+            let mut rng = rand::thread_rng();
+            let idx = rng.gen_range(0..self.tracks.len() - 1);
+            if idx >= exclude { idx + 1 } else { idx }
         }
     }
 }
@@ -181,5 +172,25 @@ mod tests {
         q.play_index(0);
         q.next();
         assert_eq!(q.current_index, Some(0));
+    }
+
+    #[test]
+    fn shuffle_is_not_deterministic() {
+        let mut indices = std::collections::HashSet::new();
+        for _ in 0..20 {
+            let mut q = Queue::new();
+            for i in 0..5 {
+                q.add(dummy_track(&format!("track-{}", i)));
+            }
+            q.shuffle = true;
+            q.play_index(0);
+            q.next();
+            indices.insert(q.current_index.unwrap());
+        }
+        assert!(
+            indices.len() > 1,
+            "shuffle should produce more than one next index over multiple runs, got {:?}",
+            indices
+        );
     }
 }
