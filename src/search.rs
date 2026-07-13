@@ -1,15 +1,27 @@
+//! 拼音搜索索引。
+//!
+//! 为曲库建立多种文本形式的索引（原文、带空格拼音、连续拼音、首字母），
+//! 支持中文、拼音、首字母以及它们的混合搜索。
+
 use crate::library::Track;
 use pinyin::ToPinyin;
 
+/// 一首歌曲的搜索文档，保存多种可用于匹配的形式。
 pub struct SearchDoc {
+    /// 该文档在原始曲目数组中的下标。
     pub track_index: usize,
+    /// 原始小写文本（含中文）。
     pub original: String,
+    /// 拼音用空格分隔的形式，例如 "zhou jie lun"。
     pub pinyin_spaced: String,
+    /// 拼音连续拼接的形式，例如 "zhoujielun"。
     pub pinyin_compact: String,
+    /// 每个字的首字母，例如 "zjl"。
     pub initials: String,
 }
 
 impl SearchDoc {
+    /// 判断当前文档是否匹配一个搜索 token。
     fn matches(&self, token: &str) -> bool {
         self.original.contains(token)
             || self.pinyin_spaced.contains(token)
@@ -18,15 +30,18 @@ impl SearchDoc {
     }
 }
 
+/// 曲目搜索索引。
 pub struct SearchIndex {
     docs: Vec<SearchDoc>,
 }
 
 impl SearchIndex {
+    /// 构建一个空索引。
     pub fn empty() -> Self {
         Self { docs: Vec::new() }
     }
 
+    /// 从曲目列表构建索引。
     pub fn build(tracks: &[Track]) -> Self {
         Self {
             docs: tracks
@@ -37,6 +52,9 @@ impl SearchIndex {
         }
     }
 
+    /// 执行搜索，返回匹配曲目在原数组中的下标列表。
+    ///
+    /// 空查询返回所有曲目。多个 token 之间是“与”关系，必须全部满足才匹配。
     pub fn search(&self, query: &str) -> Vec<usize> {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
@@ -56,12 +74,14 @@ impl SearchIndex {
     }
 }
 
+/// 为一首歌曲构建 SearchDoc，合并标题、艺术家、专辑和文件路径的文本。
 fn build_doc(track: &Track, index: usize) -> SearchDoc {
     let mut original = String::new();
     let mut pinyin_spaced = String::new();
     let mut pinyin_compact = String::new();
     let mut initials = String::new();
 
+    // 把这些字段都纳入索引，方便从任意信息中搜索到歌曲。
     if let Some(title) = &track.title {
         index_text(
             title,
@@ -98,6 +118,7 @@ fn build_doc(track: &Track, index: usize) -> SearchDoc {
             &mut initials,
         );
     }
+    // 再索引一次 display_title，确保“艺术家 - 标题”组合形式也能被搜到。
     index_text(
         &track.display_title(),
         &mut original,
@@ -115,6 +136,9 @@ fn build_doc(track: &Track, index: usize) -> SearchDoc {
     }
 }
 
+/// 将一段文本追加到四种索引形式中。
+///
+/// 中文字符会转成拼音；非中文字符保持小写原样。
 fn index_text(
     text: &str,
     original: &mut String,
@@ -128,17 +152,22 @@ fn index_text(
 
         if let Some(py) = c.to_pinyin() {
             let plain = py.plain();
+            // 带空格拼音，例如 "zhou jie lun"
             pinyin_spaced.push_str(plain);
             pinyin_spaced.push(' ');
+            // 连续拼音，例如 "zhoujielun"
             pinyin_compact.push_str(plain);
+            // 首字母，例如 "zjl"
             initials.push_str(py.first_letter());
         } else {
+            // 非中文字符同时进入拼音字段，支持中英文混搜。
             pinyin_spaced.push_str(&lowered);
             pinyin_compact.push_str(&lowered);
             initials.push_str(&lowered);
         }
     }
 
+    // 每个字段末尾加空格，防止相邻字段粘连产生意外匹配。
     original.push(' ');
     pinyin_spaced.push(' ');
     pinyin_compact.push(' ');

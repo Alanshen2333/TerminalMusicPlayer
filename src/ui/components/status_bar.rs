@@ -1,3 +1,7 @@
+//! 底部状态栏组件。
+//!
+//! 平时显示当前曲目和焦点信息；有消息时优先显示消息。
+
 use crate::state::{AppState, Mode};
 use crate::ui::theme::Theme;
 use ratatui::{
@@ -7,10 +11,13 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 
+/// 底部状态栏。
 pub struct StatusBar;
 
 impl StatusBar {
+    /// 渲染状态栏。
     pub fn render(&self, frame: &mut Frame, area: Rect, state: &AppState) {
+        // 命令模式下由 CommandBar 占据底部，状态栏不再渲染。
         if state.mode == Mode::Command {
             return;
         }

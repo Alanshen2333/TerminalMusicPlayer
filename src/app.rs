@@ -1,3 +1,9 @@
+//! 应用事件循环与状态更新。
+//!
+//! [`App`] 结构体持有共享的 [`AppState`]、音频后端 [`AudioBackend`] 与事件读取器
+//! [`EventReader`]。它的主要职责是驱动 TUI 主循环：渲染每一帧、读取输入事件并
+//! 分派给对应的处理函数。
+
 use crate::commands;
 use crate::config::Config;
 use crate::events::{AppEvent, EventReader};
@@ -15,18 +21,28 @@ use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// 定时 tick 间隔，用于轮询音频后端的位置/结束事件。
 const TICK_RATE: Duration = Duration::from_millis(250);
 
+/// 主应用控制器。
 pub struct App {
     state: AppState,
     backend: Box<dyn AudioBackend>,
     event_reader: EventReader,
+    /// 上一帧缓存的界面布局，用于鼠标点击命中测试。
     layout: Option<ScreenLayout>,
+    /// 配置文件路径，退出保存设置时使用。
     config_path: Option<PathBuf>,
+    /// 用户是否正在拖拽进度条。
     dragging_progress: bool,
 }
 
 impl App {
+    /// 构建新的应用实例。
+    ///
+    /// - 从配置目录和命令行传入的路径加载音乐。
+    /// - 若启用 `restore_session`，则恢复上一次的会话队列。
+    /// - 按显示标题字母顺序排序曲库。
     pub fn new(
         config: Config,
         config_path: Option<PathBuf>,
@@ -35,8 +51,10 @@ impl App {
     ) -> Result<Self> {
         let mut state = AppState::new(config.clone());
 
+        // 先加载用户配置的曲库目录。
         let mut library = scan_directories(&config.music_dirs);
 
+        // 再处理命令行传入的文件/目录/播单。
         for path in &paths {
             if path.is_dir() {
                 library.extend(scan_directories(std::slice::from_ref(path)));
@@ -50,6 +68,7 @@ impl App {
         library.sort_by_key(|a| a.display_title().to_lowercase());
         state.library = library;
 
+        // 若启用会话恢复且存在会话文件，则恢复上次队列。
         if config.restore_session
             && let Some(data_dir) = dirs::data_dir()
         {
@@ -75,6 +94,7 @@ impl App {
         })
     }
 
+    /// 运行 TUI 主循环，直到用户退出。
     pub fn run(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
         while !self.state.quit {
             terminal.draw(|frame| {
@@ -82,6 +102,7 @@ impl App {
                 self.layout = Some(ScreenLayout::from_frame(frame));
             })?;
 
+            // 有挂起的搜索防抖时使用更短的超时，否则用默认 tick。
             let timeout = self.search_timeout().unwrap_or(TICK_RATE);
             match self.event_reader.next_with_timeout(timeout)? {
                 Some(event) => {
@@ -99,12 +120,15 @@ impl App {
         Ok(())
     }
 
+    /// 将事件分派给对应的处理函数。
     fn update(&mut self, event: AppEvent) {
         match event {
             AppEvent::Tick => {
+                // 只在播放时轮询播放位置，避免无效开销。
                 if self.state.playback == PlaybackState::Playing {
                     self.backend.send(PlayerCommand::GetPosition);
                 }
+                // 处理音频后端发来的所有事件。
                 while let Ok(event) = self.backend.events().try_recv() {
                     self.handle_player_event(event);
                 }
@@ -113,6 +137,7 @@ impl App {
         }
     }
 
+    /// 响应音频后端工作线程发出的事件。
     fn handle_player_event(&mut self, event: PlayerEvent) {
         match event {
             PlayerEvent::Started(track) => {
@@ -132,6 +157,7 @@ impl App {
                 self.state.position = Duration::ZERO;
             }
             PlayerEvent::Finished => {
+                // 一首歌放完自动切下一首。
                 self.next_track();
             }
             PlayerEvent::Position(pos) => {
@@ -145,6 +171,7 @@ impl App {
         }
     }
 
+    /// 将 crossterm 输入事件分派给键盘或鼠标处理。
     fn handle_input(&mut self, event: Event) {
         match event {
             Event::Key(key) => {
@@ -160,6 +187,7 @@ impl App {
         }
     }
 
+    /// 处理普通模式下的按键。
     fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         if self.state.mode == Mode::Command {
             self.handle_command_key(code, modifiers);
@@ -174,6 +202,7 @@ impl App {
         match code {
             KeyCode::Char('q') => self.state.quit = true,
             KeyCode::Char(':') => {
+                // 进入命令模式并清空缓冲区。
                 self.state.mode = Mode::Command;
                 self.state.command_buffer.clear();
                 self.state.command_cursor = 0;
@@ -193,10 +222,12 @@ impl App {
             KeyCode::Char('l') | KeyCode::Right => self.focus_next(),
             KeyCode::Char('a') => self.add_selected_to_queue(),
             KeyCode::Char('s') => {
+                // 切换随机播放并同步到配置。
                 self.state.queue.shuffle = !self.state.queue.shuffle;
                 self.state.config.shuffle = self.state.queue.shuffle;
             }
             KeyCode::Char('r') => {
+                // 循环切换重复模式并同步到配置。
                 self.state.queue.repeat = match self.state.queue.repeat {
                     crate::config::RepeatMode::Off => crate::config::RepeatMode::All,
                     crate::config::RepeatMode::All => crate::config::RepeatMode::One,
@@ -211,6 +242,7 @@ impl App {
         let _ = modifiers;
     }
 
+    /// 处理命令模式下的按键。
     fn handle_command_key(&mut self, code: KeyCode, _modifiers: KeyModifiers) {
         match code {
             KeyCode::Enter => {
@@ -235,6 +267,7 @@ impl App {
         }
     }
 
+    /// 处理搜索模式下的按键。
     fn handle_search_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         match code {
             KeyCode::Enter => {
@@ -247,6 +280,7 @@ impl App {
             KeyCode::Char('j') | KeyCode::Down => self.move_search_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_search_selection(-1),
             KeyCode::Char('h') | KeyCode::Left => {
+                // 切换焦点后需要重新过滤，因为不同焦点对应不同索引。
                 self.focus_prev();
                 self.state.refilter();
             }
@@ -255,6 +289,7 @@ impl App {
                 self.state.refilter();
             }
             KeyCode::Char('u') if modifiers == KeyModifiers::CONTROL => {
+                // Ctrl+U 清空搜索缓冲区。
                 self.state.search_buffer.clear();
                 self.state.search_cursor = 0;
                 self.mark_search_pending();
@@ -273,6 +308,7 @@ impl App {
         }
     }
 
+    /// 解析并执行输入的命令，将结果或错误显示为消息。
     fn execute_command(&mut self, input: &str) {
         match commands::parse(input) {
             Ok(cmd) => match commands::execute(cmd, &mut self.state, self.backend.as_ref()) {
@@ -283,6 +319,7 @@ impl App {
         }
     }
 
+    /// 处理鼠标点击、拖拽与滚动。
     fn handle_mouse(&mut self, kind: MouseEventKind, col: u16, row: u16) {
         let layout = match &self.layout {
             Some(l) => l,
@@ -292,9 +329,11 @@ impl App {
         match kind {
             MouseEventKind::Down(_) => {
                 if contains(layout.progress, col, row) {
+                    // 点击进度条：开始拖拽并立即跳转。
                     self.dragging_progress = true;
                     self.seek_to_click(col, layout.progress);
                 } else if contains(layout.left, col, row) {
+                    // 点击左侧列表：根据当前模式选中对应项。
                     let index = (row.saturating_sub(layout.left.y + 1)) as usize;
                     if self.state.mode == Mode::Search {
                         if index < self.state.search_results.len() {
@@ -315,6 +354,7 @@ impl App {
                 }
             }
             MouseEventKind::Drag(_) => {
+                // 拖拽进度条时实时跳转。
                 if self.dragging_progress {
                     self.seek_to_click(col, layout.progress);
                 }
@@ -328,6 +368,7 @@ impl App {
         }
     }
 
+    /// 在当前焦点列表中移动选中项。
     fn move_selection(&mut self, delta: i32) {
         if self.state.mode == Mode::Search {
             self.move_search_selection(delta);
@@ -355,6 +396,7 @@ impl App {
         }
     }
 
+    /// 焦点前进：Library -> NowPlaying -> Queue。
     fn focus_next(&mut self) {
         self.state.focus = match self.state.focus {
             Focus::Library => Focus::NowPlaying,
@@ -363,6 +405,7 @@ impl App {
         };
     }
 
+    /// 焦点后退：Library -> Queue -> NowPlaying。
     fn focus_prev(&mut self) {
         self.state.focus = match self.state.focus {
             Focus::Library => Focus::Queue,
@@ -371,6 +414,13 @@ impl App {
         };
     }
 
+    /// 播放当前焦点/模式下选中的曲目。
+    ///
+    /// - 曲库/队列的普通选择直接取选中项。
+    /// - 搜索模式下通过 `search_results` 映射到真实下标。
+    /// - “正在播放”区重新播放当前曲目。
+    ///
+    /// 从曲库播放时，会先把曲目加入队列（若不存在）并设为当前曲目。
     fn play_selected(&mut self) {
         let track = match self.state.focus {
             Focus::Library => {
@@ -400,6 +450,7 @@ impl App {
 
         if let Some(track) = track {
             if self.state.focus == Focus::Library {
+                // 若曲库曲目尚未加入队列，则先加入。
                 let added = !self
                     .state
                     .queue
@@ -410,6 +461,7 @@ impl App {
                     self.state.queue.add(track.clone());
                     self.state.rebuild_queue_index();
                 }
+                // 把队列当前曲目指向该曲。
                 if let Some(idx) = self
                     .state
                     .queue
@@ -428,6 +480,7 @@ impl App {
         }
     }
 
+    /// 将当前选中的曲库曲目加入队列（若尚未存在）。
     fn add_selected_to_queue(&mut self) {
         let index = if self.state.mode == Mode::Search {
             self.state
@@ -452,6 +505,7 @@ impl App {
         }
     }
 
+    /// 根据当前播放状态切换播放/暂停/继续。
     fn toggle_playback(&mut self) {
         match self.state.playback {
             PlaybackState::Playing => {
@@ -466,6 +520,7 @@ impl App {
         }
     }
 
+    /// 切换到队列中的下一首。
     fn next_track(&mut self) {
         if let Some(track) = self.state.queue.next() {
             let track = track.clone();
@@ -480,6 +535,7 @@ impl App {
         }
     }
 
+    /// 切换到队列中的上一首。
     fn prev_track(&mut self) {
         if let Some(track) = self.state.queue.prev() {
             let track = track.clone();
@@ -491,6 +547,7 @@ impl App {
         }
     }
 
+    /// 按相对增量调整音量，并持久化到配置。
     fn adjust_volume(&mut self, delta: f32) {
         let new = (self.state.volume + delta).clamp(0.0, 1.0);
         self.state.volume = new;
@@ -498,6 +555,7 @@ impl App {
         self.state.config.volume = new;
     }
 
+    /// 在搜索结果中移动选中项。
     fn move_search_selection(&mut self, delta: i32) {
         let len = self.state.search_results.len();
         if len == 0 {
@@ -507,6 +565,7 @@ impl App {
         self.state.search_selected = new.clamp(0, len as i32 - 1) as usize;
     }
 
+    /// 返回待处理搜索防抖的剩余时间。
     fn search_timeout(&self) -> Option<Duration> {
         self.state.search_pending.map(|pending| {
             let now = Instant::now();
@@ -518,6 +577,7 @@ impl App {
         })
     }
 
+    /// 标记搜索为待处理；曲库较大时使用短防抖避免卡顿。
     fn mark_search_pending(&mut self) {
         const DEBOUNCE: Duration = Duration::from_millis(75);
         let threshold = 5_000;
@@ -531,6 +591,7 @@ impl App {
         self.state.search_pending = Some(Instant::now() + delay);
     }
 
+    /// 若防抖时间已到，则应用挂起的搜索过滤。
     fn apply_pending_search(&mut self) {
         if let Some(pending) = self.state.search_pending
             && pending <= Instant::now()
@@ -540,8 +601,9 @@ impl App {
         }
     }
 
+    /// 根据进度条上的点击位置跳转。
     fn seek_to_click(&mut self, col: u16, rect: Rect) {
-        // The rightmost visible column maps to 100%, so divide by width - 1.
+        // 最右侧可见列对应 100%，所以分母用 width - 1。
         let denom = rect.width.saturating_sub(1).max(1) as f32;
         let ratio = (col.saturating_sub(rect.x) as f32 / denom).clamp(0.0, 1.0);
         if let Some(track) = self.state.current_track() {
@@ -556,6 +618,7 @@ impl App {
         }
     }
 
+    /// 将当前队列保存为会话播单，并保存配置。
     fn save_session(&self) -> Result<()> {
         if !self.state.config.restore_session {
             return Ok(());
@@ -577,6 +640,7 @@ impl App {
     }
 }
 
+/// 通过本地文件路径判断两首曲目是否相同。
 fn same_track(a: &Track, b: &Track) -> bool {
     match (&a.source, &b.source) {
         (crate::library::Source::LocalFile(p1), crate::library::Source::LocalFile(p2)) => p1 == p2,

@@ -1,3 +1,7 @@
+//! 左侧列表组件。
+//!
+//! 负责渲染曲库或队列列表，包括普通列表和搜索结果列表。
+
 use crate::library::Track;
 use crate::state::{AppState, Focus, Mode};
 use crate::ui::theme::Theme;
@@ -9,15 +13,21 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState},
 };
 
+/// 左侧可滚动列表。
 pub struct ListPane {
+    /// 面板标题（"Library" 或 "Queue"）。
     pub title: String,
+    /// 该面板对应的焦点区域。
     pub focus: Focus,
 }
 
 impl ListPane {
+    /// 渲染列表面板。
     pub fn render(&self, frame: &mut Frame, area: Rect, state: &AppState) {
+        // 搜索模式下左侧列表自动视为聚焦，方便看到搜索结果。
         let focused = state.focus == self.focus || state.mode == Mode::Search;
 
+        // 分别处理普通列表和搜索列表，得到要渲染的项、当前选中下标和标题。
         let (items, selected, title): (Vec<ListItem<'static>>, usize, String) =
             if state.mode == Mode::Search {
                 self.render_search(state, focused)
@@ -43,6 +53,7 @@ impl ListPane {
         frame.render_stateful_widget(list, area, &mut list_state);
     }
 
+    /// 渲染普通模式下的曲库或队列列表。
     fn render_normal(
         &self,
         state: &AppState,
@@ -69,6 +80,7 @@ impl ListPane {
         (items, selected, self.title.clone())
     }
 
+    /// 渲染搜索模式下的结果列表。
     fn render_search(
         &self,
         state: &AppState,
@@ -106,6 +118,7 @@ impl ListPane {
         (items, state.search_selected, title)
     }
 
+    /// 为单个曲目生成列表项，支持选中高亮和时长显示。
     fn item_for_track(i: usize, track: &Track, selected: bool) -> ListItem<'static> {
         let content = if let Some(duration) = track.duration {
             format!(
