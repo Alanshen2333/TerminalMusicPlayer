@@ -1,3 +1,8 @@
+//! 基于 `rodio` 的真实音频播放后端。
+//!
+//! 该后端会启动一个工作线程，拥有 `rodio::OutputStream`、`Sink` 和当前曲目状态。
+//! 它响应 [`PlayerCommand`] 消息，并向 UI 回送 [`PlayerEvent`] 事件。
+
 use crate::library::{Source, Track};
 use crate::player::{AudioBackend, PlayerCommand, PlayerEvent};
 use rodio::{Decoder, OutputStream, Sink};
@@ -9,20 +14,23 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+/// 基于 `rodio` 的音频后端实现。
 pub struct RodioBackend {
     cmd_tx: Sender<PlayerCommand>,
     event_rx: Receiver<PlayerEvent>,
+    /// UI 线程更新的共享音量值。
     volume: Arc<Mutex<f32>>,
 }
 
 impl RodioBackend {
+    /// 创建 rodio 后端，先验证音频输出流是否可用。
     pub fn try_new() -> Result<Self, String> {
         let (cmd_tx, cmd_rx) = channel();
         let (event_tx, event_rx) = channel();
         let volume = Arc::new(Mutex::new(1.0f32));
         let volume_clone = Arc::clone(&volume);
 
-        // Verify an audio output stream can be created before spawning the worker.
+        // 在启动工作线程前先确认能创建音频输出流。
         if let Err(e) = OutputStream::try_default() {
             return Err(format!("failed to open audio output: {e}"));
         }
@@ -55,12 +63,15 @@ impl AudioBackend for RodioBackend {
     }
 }
 
+/// 工作线程中当前播放曲目的状态。
 struct PlayerState {
     sink: Sink,
     current: Option<Track>,
+    /// 当 sink 空且播放完成时设为 true，防止重复发送 Finished。
     finished: Arc<AtomicBool>,
 }
 
+/// 主工作循环：拥有音频输出流并处理命令。
 fn run_player_worker(
     cmd_rx: Receiver<PlayerCommand>,
     event_tx: Sender<PlayerEvent>,
@@ -138,9 +149,11 @@ fn run_player_worker(
         }
     }
 
+    // 保持 OutputStream 存活到工作线程退出。
     let _ = _stream;
 }
 
+/// 解码并加载曲目到当前 Sink。
 fn load_track(
     state: &Arc<Mutex<PlayerState>>,
     track: &Track,
@@ -196,6 +209,7 @@ fn load_track(
     let _ = event_tx.send(PlayerEvent::Started(track.clone()));
 }
 
+/// 启动后台线程，当 Sink 空了且尚未标记完成时发送 `Finished`。
 fn spawn_finished_watcher(state: Arc<Mutex<PlayerState>>, event_tx: Sender<PlayerEvent>) {
     thread::spawn(move || {
         loop {

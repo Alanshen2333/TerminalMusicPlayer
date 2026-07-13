@@ -1,3 +1,7 @@
+//! 右侧“正在播放”组件。
+//!
+//! 显示当前曲目的标题、艺术家、专辑、文件路径、播放进度条以及播放状态。
+
 use crate::state::{AppState, Focus, PlaybackState};
 use crate::ui::theme::Theme;
 use ratatui::{
@@ -8,8 +12,10 @@ use ratatui::{
     widgets::{Block, Borders, Gauge, Paragraph, Wrap},
 };
 
+/// 右侧“正在播放”详情面板。
 pub struct NowPlaying;
 
+/// 计算右侧区域内部的三块布局：曲目信息、进度条、状态行。
 fn layout_inner(area: Rect) -> std::rc::Rc<[Rect]> {
     let block = Block::default().borders(Borders::ALL);
     let inner = block.inner(area);
@@ -24,10 +30,12 @@ fn layout_inner(area: Rect) -> std::rc::Rc<[Rect]> {
 }
 
 impl NowPlaying {
+    /// 返回进度条所在的矩形区域，供鼠标点击定位使用。
     pub fn progress_rect(area: Rect) -> Rect {
         layout_inner(area)[1]
     }
 
+    /// 渲染“正在播放”面板。
     pub fn render(&self, frame: &mut Frame, area: Rect, state: &AppState) {
         let focused = state.focus == Focus::NowPlaying;
         let block = Block::default()
@@ -39,6 +47,7 @@ impl NowPlaying {
 
         let track = state.current_track();
 
+        // 构建曲目信息文本行。
         let text = match track {
             Some(t) => {
                 let mut lines = vec![
@@ -73,6 +82,7 @@ impl NowPlaying {
         let info = Paragraph::new(text).wrap(Wrap { trim: true });
         frame.render_widget(info, chunks[0]);
 
+        // 计算进度条比例和标签。
         let (ratio, label) = if let Some(track) = track {
             let total = track.duration.unwrap_or_default();
             let ratio = if total.as_secs() > 0 {
@@ -99,6 +109,7 @@ impl NowPlaying {
             .block(Block::default().borders(Borders::NONE));
         frame.render_widget(gauge, chunks[1]);
 
+        // 状态行：播放状态、音量、循环、随机。
         let status_text = format!(
             "{} | Volume: {:.0}% | Repeat: {:?} | Shuffle: {}",
             playback_icon(state.playback),
@@ -115,6 +126,7 @@ impl NowPlaying {
     }
 }
 
+/// 将播放状态转换为文本标签。
 fn playback_icon(state: PlaybackState) -> &'static str {
     match state {
         PlaybackState::Playing => "Playing",
